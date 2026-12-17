@@ -1,0 +1,6 @@
+{
+  "name": "Asisten KIPApp",
+  "description": "Web app mobile-first untuk membantu pemetaan kegiatan harian SKP, validasi capaian kinerja dengan Gemini AI, dan antrean sinkronisasi bot KIPApp.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
