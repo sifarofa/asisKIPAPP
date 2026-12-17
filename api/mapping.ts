@@ -35,6 +35,66 @@ interface VercelLikeResponse {
   setHeader?: (name: string, value: string) => void;
 }
 
+// Urutan prioritas model fallback.
+// Bisa ditimpa lewat Environment Variable GEMINI_MODELS (pisahkan dengan koma).
+const DEFAULT_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-4-hydrogen',
+];
+
+function getCandidateModels(): string[] {
+  const fromEnv = process.env.GEMINI_MODELS
+    ?.split(',')
+    .map((m) => m.trim())
+    .filter(Boolean);
+
+  const candidates = fromEnv && fromEnv.length > 0 ? fromEnv : DEFAULT_MODELS;
+  return Array.from(new Set(candidates));
+}
+
+function isInvalidApiKeyError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    message.includes('API_KEY_INVALID') ||
+    message.includes('PERMISSION_DENIED') ||
+    lower.includes('api key not valid') ||
+    lower.includes('invalid api key')
+  );
+}
+
+function isRateLimitError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    message.includes('RESOURCE_EXHAUSTED') ||
+    message.includes('429') ||
+    lower.includes('rate limit') ||
+    lower.includes('quota')
+  );
+}
+
+function isTemporaryUnavailableError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    message.includes('503') ||
+    message.includes('UNAVAILABLE') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('temporarily unavailable')
+  );
+}
+
+function isModelNotFoundError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    message.includes('NOT_FOUND') ||
+    message.includes('404') ||
+    lower.includes('not found') ||
+    lower.includes('not supported') ||
+    lower.includes('deprecated')
+  );
+}
+
 function createGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
@@ -55,7 +115,9 @@ export async function runGeminiMapping(
   const judul = typeof body.judul === 'string' ? body.judul.trim().slice(0, 500) : '';
   const tanggal = typeof body.tanggal === 'string' ? body.tanggal.trim().slice(0, 20) : '';
   const rencanaList = Array.isArray(body.rencana_list)
-    ? body.rencana_list.slice(0, 50).filter((r) => r && typeof r.id === 'string' && typeof r.nama_rk === 'string')
+    ? body.rencana_list
+        .slice(0, 50)
+        .filter((r) => r && typeof r.id === 'string' && typeof r.nama_rk === 'string')
     : [];
 
   if (!catatanMentah && !judul) {
@@ -118,139 +180,204 @@ export async function runGeminiMapping(
     'Keluarkan murni JSON valid sesuai skema.',
   ].join('\n');
 
-  try {
-    const interaction = await ai.interactions.create({
-      model: 'gemini-4-hydrogen',
-      input: promptInput,
-      system_instruction: systemInstruction,
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            rencana_kinerja_id: {
-              type: 'string',
-              description: 'ID UUID persis dari salah satu Rencana Kinerja aktif yang dipilih.',
-            },
-            rencana_kinerja_nama: {
-              type: 'string',
-              description: 'Nama lengkap Rencana Kinerja (nama_rk) yang dipilih.',
-            },
-            judul_rapi: {
-              type: 'string',
-              description: 'Judul kegiatan yang sudah dirapikan ejaan dan typografinya secara halus.',
-            },
-            progress: {
-              type: 'integer',
-              description: 'Persentase progres capaian kegiatan antara 0 sampai 100 (default 100).',
-            },
-            kalimat_capaian: {
-              type: 'string',
-              description:
-                'Kalimat capaian gaya luwes KIPApp, contoh "Tersedianya ... 100%" atau "Tersedianya ... sebanyak <jumlah> <satuan>".',
-            },
-            alasan: {
-              type: 'string',
-              description: 'Alasan singkat 1 kalimat kesesuaian dengan RK dan indikator kinerja.',
-            },
-          },
-          required: [
-            'rencana_kinerja_id',
-            'rencana_kinerja_nama',
-            'judul_rapi',
-            'progress',
-            'kalimat_capaian',
-            'alasan',
-          ],
-        },
+  const responseSchema = {
+    type: 'object',
+    properties: {
+      rencana_kinerja_id: {
+        type: 'string',
+        description: 'ID UUID persis dari salah satu Rencana Kinerja aktif yang dipilih.',
       },
-    });
+      rencana_kinerja_nama: {
+        type: 'string',
+        description: 'Nama lengkap Rencana Kinerja (nama_rk) yang dipilih.',
+      },
+      judul_rapi: {
+        type: 'string',
+        description: 'Judul kegiatan yang sudah dirapikan ejaan dan typografinya secara halus.',
+      },
+      progress: {
+        type: 'integer',
+        description: 'Persentase progres capaian kegiatan antara 0 sampai 100 (default 100).',
+      },
+      kalimat_capaian: {
+        type: 'string',
+        description:
+          'Kalimat capaian gaya luwes KIPApp, contoh "Tersedianya ... 100%" atau "Tersedianya ... sebanyak <jumlah> <satuan>".',
+      },
+      alasan: {
+        type: 'string',
+        description: 'Alasan singkat 1 kalimat kesesuaian dengan RK dan indikator kinerja.',
+      },
+    },
+    required: [
+      'rencana_kinerja_id',
+      'rencana_kinerja_nama',
+      'judul_rapi',
+      'progress',
+      'kalimat_capaian',
+      'alasan',
+    ],
+  };
 
-    const rawText = interaction.output_text?.trim();
-    if (!rawText) {
+  const candidateModels = getCandidateModels();
+  let lastErrorMessage = '';
+  let sawRateLimit = false;
+  let sawUnavailable = false;
+  let parsed: Partial<MappingResponseResult> | null = null;
+
+  for (const model of candidateModels) {
+    try {
+      const interaction = await ai.interactions.create({
+        model,
+        input: promptInput,
+        system_instruction: systemInstruction,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: responseSchema,
+        },
+      });
+
+      const candidateText = interaction.output_text?.trim();
+      if (!candidateText) {
+        lastErrorMessage = `Model ${model} tidak mengembalikan output JSON terstruktur.`;
+        console.warn(`Gemini mapping empty output (${model})`);
+        continue;
+      }
+
+      let parsedCandidate: Partial<MappingResponseResult>;
+      try {
+        parsedCandidate = JSON.parse(candidateText) as Partial<MappingResponseResult>;
+      } catch {
+        lastErrorMessage = `Output model ${model} bukan JSON valid.`;
+        console.warn(`Gemini mapping invalid JSON (${model})`);
+        continue;
+      }
+
+      parsed = parsedCandidate;
+      console.log(`Gemini mapping succeeded with model: ${model}`);
+      break;
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Terjadi kesalahan saat memanggil Gemini API.';
+      lastErrorMessage = message;
+      console.error(`Gemini mapping error (${model}):`, message);
+
+      if (isInvalidApiKeyError(message)) {
+        return {
+          status: 403,
+          payload: {
+            error:
+              'Kunci Gemini API tidak valid atau ditolak. Periksa GEMINI_API_KEY di environment.',
+          },
+        };
+      }
+
+      if (isRateLimitError(message)) {
+        sawRateLimit = true;
+        continue;
+      }
+
+      if (isTemporaryUnavailableError(message)) {
+        sawUnavailable = true;
+        continue;
+      }
+
+      if (isModelNotFoundError(message)) {
+        continue;
+      }
+
       return {
-        status: 502,
+        status: 500,
         payload: {
-          error: 'Gemini tidak mengembalikan output JSON terstruktur. Silakan coba lagi.',
+          error: `Gagal memetakan kegiatan dengan Gemini AI: ${message}`,
         },
       };
     }
+  }
 
-    const parsed = JSON.parse(rawText) as Partial<MappingResponseResult>;
-
-    const matchedRencana =
-      rencanaList.find((r) => r.id === parsed.rencana_kinerja_id) ||
-      rencanaList.find(
-        (r) =>
-          parsed.rencana_kinerja_nama &&
-          r.nama_rk.toLowerCase() === parsed.rencana_kinerja_nama.toLowerCase()
-      ) ||
-      rencanaList[0];
-
-    const numericProgress =
-      typeof parsed.progress === 'number' && Number.isFinite(parsed.progress)
-        ? Math.max(0, Math.min(100, Math.round(parsed.progress)))
-        : 100;
-
-    const cleanJudul =
-      (parsed.judul_rapi || '').trim() ||
-      judul ||
-      catatanMentah.split(/[.!?]/)[0].slice(0, 90);
-
-    const cleanCapaian =
-      (parsed.kalimat_capaian || '').trim() ||
-      `Tersedianya hasil ${cleanJudul.charAt(0).toLowerCase()}${cleanJudul.slice(1)} ${numericProgress}%`;
-
-    const cleanAlasan =
-      (parsed.alasan || '').trim() ||
-      'Dipetakan otomatis berdasarkan kesesuaian catatan dengan nama dan indikator Rencana Kinerja.';
-
-    return {
-      status: 200,
-      payload: {
-        result: {
-          rencana_kinerja_id: matchedRencana.id,
-          rencana_kinerja_nama: matchedRencana.nama_rk,
-          judul_rapi: cleanJudul,
-          progress: numericProgress,
-          kalimat_capaian: cleanCapaian,
-          alasan: cleanAlasan,
-        },
-      },
-    };
-  } catch (err) {
-    const message =
-      err instanceof Error ? err.message : 'Terjadi kesalahan saat memanggil Gemini API.';
-    console.error('Gemini mapping error:', message);
-
-    if (message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED')) {
+  if (!parsed) {
+    if (sawUnavailable && !sawRateLimit) {
       return {
-        status: 403,
+        status: 503,
         payload: {
           error:
-            'Kunci Gemini API tidak valid atau ditolak. Periksa GEMINI_API_KEY di environment.',
+            'Server Gemini AI sedang sibuk sementara. Silakan coba klik lagi beberapa saat kemudian.',
         },
       };
     }
 
-    if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) {
+    if (sawRateLimit && sawUnavailable) {
+      return {
+        status: 503,
+        payload: {
+          error:
+            'Model Gemini sedang padat atau mencapai batas kuota sementara. Silakan coba beberapa saat lagi.',
+        },
+      };
+    }
+
+    if (sawRateLimit) {
       return {
         status: 429,
         payload: {
-          error: 'Batas kuota Gemini API tercapai sementara. Silakan coba beberapa saat lagi.',
+          error:
+            'Batas kuota Gemini API tercapai di semua model yang dicoba. Silakan coba beberapa saat lagi.',
         },
       };
     }
 
     return {
-      status: 500,
+      status: 502,
       payload: {
-        error: `Gagal memetakan kegiatan dengan Gemini AI: ${message}`,
+        error:
+          lastErrorMessage ||
+          'Gemini tidak mengembalikan output JSON terstruktur. Silakan coba lagi.',
       },
     };
   }
+
+  const matchedRencana =
+    rencanaList.find((r) => r.id === parsed.rencana_kinerja_id) ||
+    rencanaList.find(
+      (r) =>
+        parsed.rencana_kinerja_nama &&
+        r.nama_rk.toLowerCase() === parsed.rencana_kinerja_nama.toLowerCase()
+    ) ||
+    rencanaList[0];
+
+  const numericProgress =
+    typeof parsed.progress === 'number' && Number.isFinite(parsed.progress)
+      ? Math.max(0, Math.min(100, Math.round(parsed.progress)))
+      : 100;
+
+  const cleanJudul =
+    (parsed.judul_rapi || '').trim() ||
+    judul ||
+    catatanMentah.split(/[.!?]/)[0].slice(0, 90);
+
+  const cleanCapaian =
+    (parsed.kalimat_capaian || '').trim() ||
+    `Tersedianya hasil ${cleanJudul.charAt(0).toLowerCase()}${cleanJudul.slice(1)} ${numericProgress}%`;
+
+  const cleanAlasan =
+    (parsed.alasan || '').trim() ||
+    'Dipetakan otomatis berdasarkan kesesuaian catatan dengan nama dan indikator Rencana Kinerja.';
+
+  return {
+    status: 200,
+    payload: {
+      result: {
+        rencana_kinerja_id: matchedRencana.id,
+        rencana_kinerja_nama: matchedRencana.nama_rk,
+        judul_rapi: cleanJudul,
+        progress: numericProgress,
+        kalimat_capaian: cleanCapaian,
+        alasan: cleanAlasan,
+      },
+    },
+  };
 }
 
 export default async function handler(
