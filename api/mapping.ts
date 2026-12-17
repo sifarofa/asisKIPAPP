@@ -18,6 +18,7 @@ export interface MappingRequestPayload {
 export interface MappingResponseResult {
   rencana_kinerja_id: string;
   rencana_kinerja_nama: string;
+  rk_label: string;
   judul_rapi: string;
   progress: number;
   kalimat_capaian: string;
@@ -95,6 +96,41 @@ function isModelNotFoundError(message: string): boolean {
   );
 }
 
+function ensureActiveVerbLead(rawText: string): string {
+  const cleaned = rawText.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+
+  const withoutPercent = cleaned.replace(/\s*\d+(?:[.,]\d+)?\s*%$/g, '').trim();
+  const prefixMap: Array<[RegExp, string]> = [
+    [/^tersedianya\s+/i, 'Menyediakan '],
+    [/^tersusunnya\s+/i, 'Menyusun '],
+    [/^terlaksananya\s+/i, 'Melaksanakan '],
+    [/^terwujudnya\s+/i, 'Mewujudkan '],
+    [/^tercapainya\s+/i, 'Mencapai '],
+    [/^terkelolanya\s+/i, 'Mengelola '],
+    [/^terlapornya\s+/i, 'Melaporkan '],
+    [/^terkirimnya\s+/i, 'Mengirimkan '],
+    [/^terhimpunnya\s+/i, 'Menghimpun '],
+    [/^terolahnya\s+/i, 'Mengolah '],
+    [/^terbitnya\s+/i, 'Menerbitkan '],
+    [/^pembuatan\s+/i, 'Membuat '],
+    [/^penyusunan\s+/i, 'Menyusun '],
+    [/^pelaksanaan\s+/i, 'Melaksanakan '],
+    [/^pengolahan\s+/i, 'Mengolah '],
+    [/^pengumpulan\s+/i, 'Mengumpulkan '],
+  ];
+
+  for (const [pattern, replacement] of prefixMap) {
+    if (pattern.test(withoutPercent)) {
+      const rest = withoutPercent.replace(pattern, '').trim();
+      const combined = `${replacement}${rest}`.trim();
+      return combined.charAt(0).toUpperCase() + combined.slice(1);
+    }
+  }
+
+  return withoutPercent.charAt(0).toUpperCase() + withoutPercent.slice(1);
+}
+
 function createGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
@@ -161,7 +197,7 @@ export async function runGeminiMapping(
 
   const promptInput = [
     tanggal ? `Tanggal Kegiatan: ${tanggal}` : null,
-    judul ? `Judul Awal (boleh dirapikan ejaannya): ${judul}` : null,
+    judul ? `Judul Awal (susun ulang menjadi kalimat aktif yang rapi): ${judul}` : null,
     `Catatan Kegiatan Mentah:\n${catatanMentah || judul}`,
     `\nDaftar Rencana Kinerja Aktif beserta Indikator Kinerja (IKI) — PILIH SATU ID PERSIS DARI DAFTAR INI:\n${formattedRencana}`,
   ]
@@ -172,11 +208,12 @@ export async function runGeminiMapping(
     'Anda adalah asisten pelaporan kinerja harian pegawai pada aplikasi KIPApp (SKP).',
     'Tugas Anda:',
     '1. Analisis catatan kegiatan mentah dan bandingkan dengan Rencana Kinerja serta Indikator Kinerja (IKI) masing-masing RK aktif.',
-    '2. Pilih SATU Rencana Kinerja yang paling sesuai. Nilai rencana_kinerja_id dan rencana_kinerja_nama HARUS sama persis dengan salah satu item pada daftar.',
-    '3. Susun judul_rapi: rapikan typo/ejaan atau singkatan tidak baku secara halus dari judul awal/catatan agar jelas, ringkas, dan profesional dalam bahasa Indonesia.',
+    '2. Pilih SATU Rencana Kinerja yang paling sesuai. Nilai rencana_kinerja_id, rencana_kinerja_nama, dan rk_label HARUS selaras dengan salah satu item pada daftar (tidak boleh kosong).',
+    '3. Susun judul_rapi sebagai 1 kalimat aktif yang jelas, lugas, dan berawalan kata kerja aktif (contoh: "Menyusun...", "Melaksanakan...", "Mengolah...", "Menyediakan...", "Membuat..."), sambil merapikan typo/ejaan secara halus.',
     '4. Tentukan progress (bilangan bulat 0 sampai 100): gunakan 100 sebagai default apabila kegiatan selesai atau tidak menyebutkan persentase parsial; gunakan angka yang sesuai jika catatan jelas menyebut progres belum penuh.',
     '5. Susun kalimat_capaian dengan gaya luwes khas KIPApp serta ejaan rapi tanpa typo, misalnya: "Tersedianya <output/hasil> 100%" atau "Tersedianya <output/hasil> sebanyak <jumlah> <satuan>".',
-    '6. Berikan alasan singkat (1 kalimat) yang mengaitkan catatan dengan Rencana Kinerja dan Indikator Kinerja (IKI) terpilih.',
+    '6. ATURAN KETAT FAKTA: Gunakan HANYA fakta, objek kerja, dan rincian yang ada pada catatan kegiatan mentah. DILARANG menambahkan istilah, dokumen, atau aktivitas lain yang tidak disebutkan pada catatan mentah (misalnya jangan menambahkan "draft berita resmi statistik harga" jika catatan mentah hanya membahas tabulasi ranking inflasi).',
+    '7. Berikan alasan singkat (1 kalimat) yang mengaitkan catatan dengan Rencana Kinerja dan Indikator Kinerja (IKI) terpilih.',
     'Keluarkan murni JSON valid sesuai skema.',
   ].join('\n');
 
@@ -191,9 +228,14 @@ export async function runGeminiMapping(
         type: 'string',
         description: 'Nama lengkap Rencana Kinerja (nama_rk) yang dipilih.',
       },
+      rk_label: {
+        type: 'string',
+        description: 'Label Rencana Kinerja terpilih, wajib terisi penuh dan tidak kosong.',
+      },
       judul_rapi: {
         type: 'string',
-        description: 'Judul kegiatan yang sudah dirapikan ejaan dan typografinya secara halus.',
+        description:
+          '1 kalimat aktif yang jelas, lugas, dan berawalan kata kerja aktif berdasarkan catatan mentah saja.',
       },
       progress: {
         type: 'integer',
@@ -202,7 +244,7 @@ export async function runGeminiMapping(
       kalimat_capaian: {
         type: 'string',
         description:
-          'Kalimat capaian gaya luwes KIPApp, contoh "Tersedianya ... 100%" atau "Tersedianya ... sebanyak <jumlah> <satuan>".',
+          'Kalimat capaian gaya luwes KIPApp yang selaras dengan catatan mentah saja, contoh "Tersedianya ... 100%" atau "Tersedianya ... sebanyak <jumlah> <satuan>".',
       },
       alasan: {
         type: 'string',
@@ -212,6 +254,7 @@ export async function runGeminiMapping(
     required: [
       'rencana_kinerja_id',
       'rencana_kinerja_nama',
+      'rk_label',
       'judul_rapi',
       'progress',
       'kalimat_capaian',
@@ -352,10 +395,12 @@ export async function runGeminiMapping(
       ? Math.max(0, Math.min(100, Math.round(parsed.progress)))
       : 100;
 
-  const cleanJudul =
+  const rawJudul =
     (parsed.judul_rapi || '').trim() ||
     judul ||
     catatanMentah.split(/[.!?]/)[0].slice(0, 90);
+
+  const cleanJudul = ensureActiveVerbLead(rawJudul);
 
   const cleanCapaian =
     (parsed.kalimat_capaian || '').trim() ||
@@ -365,12 +410,19 @@ export async function runGeminiMapping(
     (parsed.alasan || '').trim() ||
     'Dipetakan otomatis berdasarkan kesesuaian catatan dengan nama dan indikator Rencana Kinerja.';
 
+  const fullRkLabel =
+    (parsed.rk_label || '').trim() ||
+    (matchedRencana.kode_rk
+      ? `${matchedRencana.kode_rk} - ${matchedRencana.nama_rk}`
+      : matchedRencana.nama_rk);
+
   return {
     status: 200,
     payload: {
       result: {
         rencana_kinerja_id: matchedRencana.id,
         rencana_kinerja_nama: matchedRencana.nama_rk,
+        rk_label: fullRkLabel,
         judul_rapi: cleanJudul,
         progress: numericProgress,
         kalimat_capaian: cleanCapaian,

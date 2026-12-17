@@ -71,6 +71,7 @@ export type BotStatus = {
 export type GeminiMappingResult = {
   rencana_kinerja_id: string;
   rencana_kinerja_nama: string;
+  rk_label: string;
   judul_rapi: string;
   progress: number;
   kalimat_capaian: string;
