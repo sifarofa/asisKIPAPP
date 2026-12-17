@@ -1,15 +1,20 @@
+import { getSavedCustomPrompt } from '../constants/mappingPrompt';
 import type { GeminiMappingResult, RencanaKinerja } from '../types/database';
 
 export interface MapKegiatanPayload {
   catatan_mentah: string;
   judul?: string;
   tanggal?: string;
+  custom_prompt?: string;
   rencana_list: RencanaKinerja[];
 }
 
 export async function mapKegiatanWithGemini(
   payload: MapKegiatanPayload
 ): Promise<GeminiMappingResult> {
+  const effectiveCustomPrompt =
+    payload.custom_prompt?.trim() || getSavedCustomPrompt().trim();
+
   const response = await fetch('/api/mapping', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -17,6 +22,7 @@ export async function mapKegiatanWithGemini(
       catatan_mentah: payload.catatan_mentah,
       judul: payload.judul,
       tanggal: payload.tanggal,
+      custom_prompt: effectiveCustomPrompt,
       rencana_list: payload.rencana_list.map((r) => ({
         id: r.id,
         kode_rk: r.kode_rk,

@@ -2,12 +2,21 @@ import {
   AlertCircle,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardPaste,
   Loader2,
+  RotateCcw,
   ShieldCheck,
+  SlidersHorizontal,
   Workflow,
 } from 'lucide-react';
 import { useState } from 'react';
+import {
+  DEFAULT_MAPPING_PROMPT,
+  getSavedCustomPrompt,
+  saveCustomPrompt,
+} from '../constants/mappingPrompt';
 import type { SaveKegiatanInput } from '../services/dataService';
 import { mapKegiatanWithGemini } from '../services/geminiService';
 import type { RencanaKinerja } from '../types/database';
@@ -51,6 +60,15 @@ export default function MappingAITab({
   const [saving, setSaving] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [successMsg, setSuccessMsg] = useState<string>('');
+
+  const [showCustomPrompt, setShowCustomPrompt] = useState<boolean>(false);
+  const [customPrompt, setCustomPrompt] = useState<string>(() =>
+    getSavedCustomPrompt()
+  );
+  const [promptSavedNotice, setPromptSavedNotice] = useState<string>('');
+
+  const isPromptCustomized =
+    customPrompt.trim() !== DEFAULT_MAPPING_PROMPT.trim();
 
   const activeRencanaAll = rencanaList.filter((r) => r.active);
   const activeRencanaByPeriode = activeRencanaAll.filter(
@@ -105,6 +123,7 @@ export default function MappingAITab({
         catatan_mentah: catatanMentah.trim(),
         judul: judul.trim() || undefined,
         tanggal,
+        custom_prompt: customPrompt.trim(),
         rencana_list: candidateRencana,
       });
 
@@ -341,6 +360,68 @@ export default function MappingAITab({
               </button>
             ))}
           </div>
+        </div>
+
+        {/* Custom Prompt AI Editor (Collapsible) */}
+        <div className="rounded-xl border border-slate-200 bg-slate-50/70 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowCustomPrompt((prev) => !prev)}
+            className="w-full min-h-[44px] flex items-center justify-between gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100/70 transition-colors cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2">
+              <SlidersHorizontal className="h-3.5 w-3.5 text-teal-700" />
+              <span>Custom Prompt AI</span>
+              {isPromptCustomized && (
+                <span className="text-[11px] font-semibold text-teal-700">
+                  · Diubah
+                </span>
+              )}
+            </span>
+            {showCustomPrompt ? (
+              <ChevronUp className="h-4 w-4 text-slate-500" />
+            ) : (
+              <ChevronDown className="h-4 w-4 text-slate-500" />
+            )}
+          </button>
+
+          {showCustomPrompt && (
+            <div className="px-3.5 pb-3.5 pt-1 space-y-2.5 border-t border-slate-200/70 bg-white">
+              <p className="text-[11px] text-slate-500 leading-relaxed pt-2">
+                Sesuaikan aturan atau kata kunci pemetaan langsung dari sini. Perubahan
+                disimpan di perangkat dan ikut dipakai tombol Petakan dengan AI.
+              </p>
+              <textarea
+                aria-label="Custom Prompt AI"
+                rows={7}
+                value={customPrompt}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setCustomPrompt(next);
+                  saveCustomPrompt(next);
+                  setPromptSavedNotice('Tersimpan otomatis di perangkat');
+                }}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2 text-xs text-slate-800 leading-relaxed focus:border-teal-600 focus:bg-white focus:outline-none resize-y"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-teal-700">
+                  {promptSavedNotice}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomPrompt(DEFAULT_MAPPING_PROMPT);
+                    saveCustomPrompt(DEFAULT_MAPPING_PROMPT);
+                    setPromptSavedNotice('Dikembalikan ke prompt default');
+                  }}
+                  className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Reset Default</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <button

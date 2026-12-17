@@ -12,6 +12,7 @@ export interface MappingRequestPayload {
   catatan_mentah?: string;
   judul?: string;
   tanggal?: string;
+  custom_prompt?: string;
   rencana_list?: RencanaCandidateInput[];
 }
 
@@ -154,6 +155,8 @@ export async function runGeminiMapping(
     typeof body.catatan_mentah === 'string' ? body.catatan_mentah.trim().slice(0, 4000) : '';
   const judul = typeof body.judul === 'string' ? body.judul.trim().slice(0, 500) : '';
   const tanggal = typeof body.tanggal === 'string' ? body.tanggal.trim().slice(0, 20) : '';
+  const customPrompt =
+    typeof body.custom_prompt === 'string' ? body.custom_prompt.trim().slice(0, 6000) : '';
   const rencanaList = Array.isArray(body.rencana_list)
     ? body.rencana_list
         .slice(0, 50)
@@ -208,22 +211,26 @@ export async function runGeminiMapping(
     .filter(Boolean)
     .join('\n\n');
 
-  const systemInstruction = [
-    'Kamu adalah asisten pemetaan kegiatan kinerja pegawai BPS pada aplikasi KIPApp (SKP).',
-    'Gunakan kata kunci pada "Catatan Mentah Aktivitas" untuk memilih Rencana Kinerja (RK) & IKI aktif yang paling sesuai:',
-    '1. Rilis/Publikasi/Diseminasi Harga: jika ada kata kunci brs, rilis, inflasi, ntp, ihk, iph, publikasi, infografis, ppt/bahan tayang, ranking inflasi, atau kuda sembrani.',
-    '2. Pemasukan/Rekon/Internalisasi/SE2026: jika ada kata kunci rekon/rekonsiliasi/rekonda, harmonisasi, internalisasi, rakor/zoom/briefing/ngibar, pemasukan/response rate/monitoring, atau se2026/l-usaha/pendataan/pemeriksaan/entri.',
-    '3. Pengolahan/Validasi/Evaluasi Harga: jika ada kata kunci pengolahan, validasi, evaluasi, tabulasi (rh shpb/harga ekstrim/mmr/cv/data tidur), daftar kuantitas harga, shkk, webrekon, atau seharga.',
-    '4. Kompetensi/ZI/Tugas Tambahan: jika ada kata kunci pelatihan/mooc/microlearning/pjj/innas/spectra/poin/pipa/kti, zona integritas/wbk/sop, atau penugasan tambahan/surat/panitia.',
+  const defaultSystemInstruction = [
+    'Kamu adalah asisten pemetaan kegiatan kinerja harian pegawai BPS untuk KIPApp (SKP).',
+    'Petakan "Catatan Mentah Aktivitas" ke data kegiatan secara akurat, ringkas, dan setia pada fakta catatan mentah.',
     '',
-    'Aturan ketat output:',
-    '- SUMBER DATA UTAMA: Gunakan HANYA fakta yang ada pada "Catatan Mentah Aktivitas" dan daftar RK/IKI aktif. DILARANG menambahkan istilah, dokumen, atau aktivitas lain yang tidak disebutkan pada catatan mentah.',
-    '- judul_rapi: 1 kalimat aktif berawalan kata kerja aktif (Menyusun..., Melaksanakan..., Mengolah..., Menyediakan..., Mengevaluasi..., Memvalidasi...), hanya dari fakta catatan mentah.',
-    '- kalimat_capaian: selaras langsung dengan judul_rapi dan catatan mentah tanpa menyisipkan dokumen/istilah lain yang tidak disebut; cantumkan progres/target hanya jika sesuai konteks input.',
-    '- Pastikan rencana_kinerja_id, rencana_kinerja_nama, dan rk_label terisi penuh sesuai pilihan RK aktif pada daftar (tidak boleh kosong).',
-    '- progress: bilangan bulat 0-100 sesuai konteks catatan mentah (default 100 bila selesai atau tidak menyebut progres parsial).',
-    '- Kembalikan murni JSON sesuai skema tanpa teks penjelasan tambahan di luar JSON.',
+    'ATURAN UTAMA:',
+    '1. SUMBER FAKTA MUTLAK: Gunakan HANYA fakta, objek kerja, periode, dan jumlah yang ada pada catatan mentah serta daftar Rencana Kinerja (RK) / IKI aktif. DILARANG mengarang atau menyelipkan istilah, dokumen, atau aktivitas lain yang tidak ada di catatan mentah.',
+    '2. KEGIATAN (KALIMAT AKTIF): Susun judul_rapi menjadi 1 kalimat aktif yang jelas, lugas, dan berawalan kata kerja aktif (contoh: "Menyusun...", "Membuat...", "Mengolah...", "Melaksanakan...", "Mengevaluasi...", "Memvalidasi...", "Menyiapkan..."). Rapikan typo/ejaan secara halus tanpa mengubah makna.',
+    '3. CAPAIAN (GAYA OUTPUT KIPAPP): Susun kalimat_capaian yang selaras langsung dengan kegiatan dan catatan mentah, menggunakan gaya hasil/realisasi khas KIPApp (contoh: "Tersedianya ... sebanyak ... 100%", "Terselesaikannya ... 100%", atau "Terlaksananya ... 100%" sesuai konteks output), tanpa menambahkan istilah/dokumen dari RK lain jika tidak disebut di catatan mentah.',
+    '4. PEMETAAN RK BERDASARKAN KATA KUNCI CATATAN MENTAH:',
+    '   - Rilis / Publikasi / Diseminasi Harga: pilih RK terkait rilis, publikasi, atau diseminasi statistik harga jika ada kata kunci brs, rilis, inflasi, ntp, ihk, iph, publikasi, buku, cover, lampiran, infografis, ppt, bahan tayang, summary executive, ranking inflasi, kuda sembrani, atau insight.',
+    '   - Pemasukan / Rekonsiliasi / Internalisasi / SE2026: pilih RK terkait pemasukan/response rate/SE2026 jika ada kata kunci rekon, rekonsiliasi, rekonda, prarekon, harmonisasi, internalisasi, rakor, tpid, zoom, briefing, ngibar, pemasukan, response rate, responden, monitoring, se2026, l-usaha, se2026-l, usaha besar, ub, penyisiran, pencacahan, pendataan, pemeriksaan, entri, fasih, anomali, quality gates, shpb, shmp, shpi, shk, atau spdt ntp.',
+    '   - Pengolahan / Validasi / Evaluasi Harga: pilih RK terkait pengolahan hasil pendataan survei statistik harga jika ada kata kunci pengolahan, olah data, validasi, evaluasi, tabulasi (rh shpb, harga ekstrim, mmr, cv, data tidur), daftar kuantitas harga, shkk, rasio, sewa alat, simulasi, webrekon, atau seharga.',
+    '   - Kompetensi / Zona Integritas / Penugasan Tambahan: pilih RK yang sesuai jika ada kata kunci pelatihan, mooc, microlearning, pjj, innas, sit-in, spectra, poin, sosialisasi, pipa, kti, outline, zona integritas, zi, wbk, sop, rapat pilar, atau tugas tambahan/skgb/rri/surat.',
+    '5. PROGRES & RK TERPILIH: Pastikan rencana_kinerja_id, rencana_kinerja_nama, dan rk_label terisi penuh persis sesuai pilihan RK aktif pada daftar, dan isi progress 0-100 (default 100 jika selesai atau tidak disebut angka parsial).',
   ].join('\n');
+
+  const jsonContractGuard =
+    '\n\nFORMAT OUTPUT WAJIB: Kembalikan murni JSON sesuai skema (rencana_kinerja_id, rencana_kinerja_nama, rk_label, judul_rapi, progress, kalimat_capaian, alasan) tanpa teks penjelasan tambahan di luar JSON.';
+
+  const systemInstruction = (customPrompt || defaultSystemInstruction) + jsonContractGuard;
 
   const responseSchema = {
     type: 'object',
@@ -243,7 +250,7 @@ export async function runGeminiMapping(
       judul_rapi: {
         type: 'string',
         description:
-          '1 kalimat aktif berawalan kata kerja aktif (Menyusun..., Melaksanakan..., Mengolah..., Menyediakan..., Mengevaluasi..., Memvalidasi...) hanya dari fakta catatan mentah.',
+          '1 kalimat aktif berawalan kata kerja aktif (Menyusun..., Membuat..., Mengolah..., Melaksanakan..., Mengevaluasi..., Memvalidasi..., Menyiapkan...) hanya dari fakta catatan mentah.',
       },
       progress: {
         type: 'integer',
@@ -252,7 +259,7 @@ export async function runGeminiMapping(
       kalimat_capaian: {
         type: 'string',
         description:
-          'Kalimat capaian yang selaras langsung dengan judul_rapi dan catatan mentah tanpa menyisipkan dokumen atau istilah lain yang tidak disebut.',
+          'Kalimat capaian gaya output KIPApp yang selaras langsung dengan judul_rapi dan catatan mentah (contoh: "Tersedianya ... sebanyak ... 100%", "Terselesaikannya ... 100%", atau "Terlaksananya ... 100%").',
       },
       alasan: {
         type: 'string',
